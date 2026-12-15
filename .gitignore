@@ -26,7 +26,12 @@ go.work.sum
 
 # env file
 .env
+max-session*.json
+.max-session-*
 
 # Editor/IDE
 # .idea/
 # .vscode/
+
+
+max-session.json

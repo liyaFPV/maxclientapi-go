@@ -11,17 +11,19 @@ import (
 )
 
 // ChatClient представляет клиент для работы с чатом
+const DefaultWebSocketURL = "wss://api.oneme.ru/websocket"
+
 type ChatClient struct {
-	URL            string
-	Token          string
-	WatchChats     []string
-	UserAgent      string
-	DeviceName     string
+	URL             string
+	Token           string
+	WatchChats      []string
+	UserAgent       string
+	DeviceName      string
 	HeaderUserAgent string
-	OSVersion      string
-	DeviceID       string
-	Origin         string
-	
+	OSVersion       string
+	DeviceID        string
+	Origin          string
+
 	ws             *websocket.Conn
 	seq            int
 	running        bool
@@ -35,20 +37,20 @@ type ChatClient struct {
 // NewChatClient создает новый экземпляр клиента
 func NewChatClient(token, deviceID string, options ...Option) *ChatClient {
 	client := &ChatClient{
-		URL:             "wss://ws-api.oneme.ru/websocket",
-		Token:           token,
-		DeviceID:        deviceID,
-		WatchChats:      []string{},
-		UserAgent:       "Mozilla/5.0 (X11; Ubuntu; Linux x86_64; rv:144.0) Gecko/20100101 Firefox/144.0",
-		DeviceName:      "Firefox",
-		OSVersion:       "Linux",
-		Origin:          "https://web.max.ru",
-		messages:        make(chan map[string]interface{}, 100),
-		allowReconnect:  false,
-		debug:           false,
-		seq:             0,
-		running:         false,
-		stopChan:        make(chan struct{}),
+		URL:            DefaultWebSocketURL,
+		Token:          token,
+		DeviceID:       deviceID,
+		WatchChats:     []string{},
+		UserAgent:      "Mozilla/5.0 (X11; Ubuntu; Linux x86_64; rv:144.0) Gecko/20100101 Firefox/144.0",
+		DeviceName:     "Firefox",
+		OSVersion:      "Linux",
+		Origin:         "https://web.max.ru",
+		messages:       make(chan map[string]interface{}, 100),
+		allowReconnect: false,
+		debug:          false,
+		seq:            0,
+		running:        false,
+		stopChan:       make(chan struct{}),
 	}
 
 	for _, option := range options {
@@ -101,7 +103,7 @@ func (c *ChatClient) Connect() error {
 	}
 
 	log.Println("[MAXCLIENTAPI] Trying to connect")
-	
+
 	dialer := websocket.Dialer{}
 	ws, _, err := dialer.Dial(c.URL, headers)
 	if err != nil {
@@ -128,17 +130,18 @@ func (c *ChatClient) sendInfo() {
 		"opcode": 6,
 		"payload": map[string]interface{}{
 			"userAgent": map[string]interface{}{
-				"deviceType":       "WEB",
-				"locale":           "ru",
-				"deviceLocale":     "ru",
-				"osVersion":        c.OSVersion,
-				"deviceName":       c.DeviceName,
-				"headerUserAgent":  c.HeaderUserAgent,
-				"appVersion":       "25.11.1",
-				"screen":           "1080x1920 1.0x",
-				"timezone":         "Asia/Yekaterinburg",
+				"deviceType":      "WEB",
+				"locale":          "ru",
+				"deviceLocale":    "ru",
+				"osVersion":       c.OSVersion,
+				"deviceName":      c.DeviceName,
+				"headerUserAgent": c.HeaderUserAgent,
+				"appVersion":      "26.12.4",
+				"screen":          "1080x1920 1.0x",
+				"timezone":        "Asia/Yekaterinburg",
 			},
-			"deviceId": c.DeviceID,
+			"deviceId":        c.DeviceID,
+			"clientSessionId": time.Now().UnixMilli(),
 		},
 	}
 	c.send(payload, "Info")
@@ -155,13 +158,13 @@ func (c *ChatClient) sendHandshake() {
 		"seq":    c.seq,
 		"opcode": 19,
 		"payload": map[string]interface{}{
-			"interactive":   true,
-			"token":         c.Token,
-			"chatsCount":    len(c.WatchChats),
-			"chatsSync":     0,
-			"contactsSync":  0,
-			"presenceSync":  0,
-			"draftsSync":    0,
+			"interactive":  true,
+			"token":        c.Token,
+			"chatsCount":   len(c.WatchChats),
+			"chatsSync":    0,
+			"contactsSync": 0,
+			"presenceSync": 0,
+			"draftsSync":   0,
 		},
 	}
 	c.send(payload, "Handshake")
@@ -175,7 +178,7 @@ func (c *ChatClient) listenHandler() {
 	}()
 
 	for c.running {
-		_, message, err := c.ws.ReadMessage()
+		packet, err := readPacket(c.ws)
 		if err != nil {
 			if websocket.IsCloseError(err, websocket.CloseNormalClosure) {
 				log.Println("Connection closed")
@@ -185,6 +188,11 @@ func (c *ChatClient) listenHandler() {
 			break
 		}
 
+		// Сохраняем прежние типы публичного API (JSON numbers = float64).
+		message, err := json.Marshal(packet)
+		if err != nil {
+			continue
+		}
 		var jsonData map[string]interface{}
 		if err := json.Unmarshal(message, &jsonData); err != nil {
 			log.Printf("JSON parse error: %v", err)
@@ -359,7 +367,7 @@ func (c *ChatClient) handleShareAttach(chatID, sender interface{}, text string) 
 // handleOpcode83 обрабатывает сообщения с opcode 83
 func (c *ChatClient) handleOpcode83(jsonData map[string]interface{}) {
 	payload, _ := jsonData["payload"].(map[string]interface{})
-	
+
 	var videoURL interface{}
 	i := 0
 	for _, v := range payload {
@@ -385,7 +393,7 @@ func (c *ChatClient) handleOpcode83(jsonData map[string]interface{}) {
 func (c *ChatClient) handleOpcode87(jsonData map[string]interface{}) {
 	payload, _ := jsonData["payload"].(map[string]interface{})
 	info, _ := payload["info"].([]interface{})
-	
+
 	if len(info) > 0 {
 		infoMap, _ := info[0].(map[string]interface{})
 		urlFrom87 := map[string]interface{}{
@@ -574,13 +582,16 @@ func (c *ChatClient) send(data map[string]interface{}, sendType string) {
 		return
 	}
 
-	jsonData, err := json.Marshal(data)
+	cmd, _ := data["cmd"].(int)
+	seq, _ := data["seq"].(int)
+	opcode, _ := data["opcode"].(int)
+	packet, err := encodePacket(cmd, seq, opcode, data["payload"])
 	if err != nil {
 		log.Printf("[ERROR]: %v", err)
 		return
 	}
 
-	err = c.ws.WriteMessage(websocket.TextMessage, jsonData)
+	err = c.ws.WriteMessage(websocket.BinaryMessage, packet)
 	if err != nil {
 		log.Printf("[ERROR]: %v", err)
 		return
@@ -588,7 +599,10 @@ func (c *ChatClient) send(data map[string]interface{}, sendType string) {
 
 	if c.debug {
 		log.Printf("[MAXCLIENTAPI] The %s successfully sent", sendType)
-		log.Printf("[MAXCLIENTAPI] Data: %s", string(jsonData))
+		if data["opcode"] != 19 {
+			jsonData, _ := json.Marshal(data)
+			log.Printf("[MAXCLIENTAPI] Data: %s", string(jsonData))
+		}
 	} else if sendType != "" {
 		log.Printf("[MAXCLIENTAPI] The %s successfully sent", sendType)
 	}
